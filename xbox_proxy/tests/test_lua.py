@@ -203,7 +203,8 @@ class LuaTests(unittest.TestCase):
             send=function(_,s) sent[#sent+1]=s; return #s end,
             receive=function() return table.remove(packets,1) end}
           package.preload.socket=function() return {udp=function() return sock end} end
-          reply={version='1.0.26.0',seq=1,vehicle=42,telemetry=1,paired=1,enabled=1,applied=1,backend=2,
+          reply={version='1.0.27.0',seq=1,vehicle=42,telemetry=1,paired=1,enabled=1,applied=1,backend=2,
+            index=1,controllerCount=1,wgiCount=1,
             error=0,left=.2,right=.4,lt=.6,rt=.8,initMs=0,initPeakMs=0,scanMs=0,scanPeakMs=0,
             outputMs=0,outputPeakMs=0,uninitPeakMs=0,slowCalls=0}
           jsonDecode=function() return reply end

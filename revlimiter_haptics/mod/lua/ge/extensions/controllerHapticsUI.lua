@@ -78,8 +78,12 @@ local function drawDiagnostics()
     im.TextWrapped('DLL status unavailable. Check the DLL, input polling and UDP port 26780.')
     return
   end
-  im.TextWrapped(string.format('DLL %s | XInput 0 | WGI %s | %s', s.version,
+  local indexLabel = s.index >= 0 and ('XInput '..s.index) or 'no unique XInput controller'
+  im.TextWrapped(string.format('DLL %s | %s | WGI %s | %s', s.version,indexLabel,
     s.paired==1 and 'paired' or 'not paired', s.enabled==1 and 'enabled' or 'disabled'))
+  if s.controllerCount > 1 or s.wgiCount > 1 then
+    im.TextWrapped('Multiple controllers detected: custom effects suspended. Keep only one controller connected to resume automatically.')
+  end
   im.TextWrapped(s.telemetry==1 and s.vehicleMatches and 'Vehicle telemetry: current' or 'Vehicle telemetry: missing, stopped or different vehicle')
   im.TextWrapped('Output: '..(s.backend==2 and 'WGI (mixing active)' or (s.backend==1 and 'XInput body fallback (no mixing)' or 'no successful command')))
   im.TextWrapped(string.format('Last API command: body L %.0f%% / R %.0f%% | LT %.0f%% / RT %.0f%%',

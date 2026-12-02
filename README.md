@@ -1,6 +1,6 @@
 # Xbox Haptic Feedback Controller
 
-Xbox controller haptic feedback for BeamNG.drive, version **1.0.26.0**.
+Xbox controller haptic feedback for BeamNG.drive, version **1.0.27.0**.
 The Lua mod sends vehicle telemetry to an x64 XInput proxy, which controls the
 body motors and impulse triggers through Windows.Gaming.Input.
 
@@ -8,8 +8,8 @@ body motors and impulse triggers through Windows.Gaming.Input.
 
 ## Download
 
-[Download the complete 1.0.26.0 package](https://github.com/deliciousTic-Tac/Beamng-Xbox-xinput-Haptic-Feedback-Controller/releases/download/v1.0.26.0/Xbox-Haptic-Feedback-Controller-1.0.26.0-test.zip)
-from the [v1.0.26.0 prerelease](https://github.com/deliciousTic-Tac/Beamng-Xbox-xinput-Haptic-Feedback-Controller/releases/tag/v1.0.26.0).
+[Download the complete 1.0.27.0 package](https://github.com/deliciousTic-Tac/Beamng-Xbox-xinput-Haptic-Feedback-Controller/releases/download/v1.0.27.0/Xbox-Haptic-Feedback-Controller-1.0.27.0.zip)
+from the [v1.0.27.0 prerelease](https://github.com/deliciousTic-Tac/Beamng-Xbox-xinput-Haptic-Feedback-Controller/releases/tag/v1.0.27.0).
 
 The archive includes the compiled `XInput1_4.dll`, the matching Lua mod ZIP,
 installation instructions and SHA-256 checksums. This is an **unsigned
@@ -27,7 +27,7 @@ prerelease**; compatibility must still be checked in game on your installation.
 2. Back up any existing `XInput1_4.dll` in the game's `Bin64` folder.
 3. Copy `Bin64/XInput1_4.dll` from the archive into the game's `Bin64` folder,
    next to `BeamNG.drive.x64.exe`.
-4. Copy `mods/Xbox-Haptic-Feedback-Controller-1.0.26.0-test.zip` into
+4. Copy `mods/Xbox-Haptic-Feedback-Controller-1.0.27.0-mod.zip` into
    `BeamNG\current\mods` in your active BeamNG user folder. Keep this mod ZIP
    compressed. Use the BeamNG launcher to locate the active user folder.
 5. Disable older versions of the mod, enable this version and enable

@@ -18,6 +18,12 @@ static int test_ioctl(SOCKET s, long command, u_long* value) {
 #include <vector>
 
 static void check(bool result, const char* message) { if (!result) throw std::runtime_error(message); }
+static DWORD controllerResults[XUSER_MAX_COUNT] = {ERROR_SUCCESS, ERROR_DEVICE_NOT_CONNECTED, ERROR_DEVICE_NOT_CONNECTED, ERROR_DEVICE_NOT_CONNECTED};
+static DWORD WINAPI real_get(DWORD id, XINPUT_STATE* state) {
+  if (id >= XUSER_MAX_COUNT || !state) return ERROR_BAD_ARGUMENTS;
+  *state = XINPUT_STATE{};
+  return controllerResults[id];
+}
 static int forwarded = 0;
 static DWORD forwardedIndex = 0;
 static std::vector<GamepadVibration> outputs;
@@ -32,12 +38,18 @@ static bool zero(const GamepadVibration& v) {
   return v.LeftMotor == 0 && v.RightMotor == 0 && v.LeftTrigger == 0 && v.RightTrigger == 0;
 }
 static void reset_output_state() {
-  g_bodyLeft = g_bodyRight = g_triggerLeft = g_triggerRight = 0;
+  for (DWORD id=0; id<XUSER_MAX_COUNT; ++id) {
+    g_bodyLeft[id]=g_bodyRight[id]=0;
+    g_nativeApplied[id]=false;
+  }
+  g_triggerLeft = g_triggerRight = 0;
+  g_selectedIndex=0; g_connectedCount=1;
+  g_selectionReset=false; g_selectionKnown=true;
+  g_lastControllerScan=GetTickCount64(); g_controllerScanRequested=false;
   g_shiftBodyLeft = g_shiftBodyRight = 0;
   g_directionalShiftBody = false;
   g_hapticsEnabled = true;
-  g_wgiAvailable = false;
-  g_nativeApplied = false;
+  set_wgi_available(false);
   g_hasApplied = false;
   g_selectedPad = nullptr;
   g_pairCandidate = nullptr;
@@ -100,7 +112,7 @@ static void test_shift_confirmation_does_not_replay() {
 static void test_routing_and_disable() {
   g_setState = real_set; g_enable = real_enable; g_testApply = sink;
   g_socketRetryAt = (std::numeric_limits<ULONGLONG>::max)();
-  g_wgiAvailable = true; g_lastPump = GetTickCount64();
+  set_wgi_available(true); g_lastPump = GetTickCount64();
   XINPUT_VIBRATION request{32000, 16000};
   check(XInputSetState(0, &request) == ERROR_SUCCESS && forwarded == 0, "index 0 intercepted");
   for (DWORD id=1; id<4; ++id) {
@@ -108,7 +120,7 @@ static void test_routing_and_disable() {
   }
   check(XInputSetState(4, &request) == ERROR_BAD_ARGUMENTS, "invalid index delegated");
   check(XInputSetState(0, nullptr) == 1234, "null argument delegated");
-  sinkAvailable = false; g_wgiAvailable = false; g_lastPump = GetTickCount64();
+  sinkAvailable = false; set_wgi_available(false); g_lastPump = GetTickCount64();
   check(XInputSetState(0, &request) == 1234, "WGI unavailable uses system");
   sinkAvailable = true;
 
@@ -174,40 +186,74 @@ static void test_packet_state() {
 static void test_controller_pairing() {
   XINPUT_GAMEPAD x{};
   PadInput pads[3]{};
-  for (auto& pad : pads) pad.valid = true;
-  x.wButtons = XINPUT_GAMEPAD_A;
-  pads[0].buttons = 8; // B: WGI order deliberately differs from XInput order.
-  pads[1].buttons = 4; // A: only this pad matches XInput 0.
-  check(unique_matching_pad(x, pads, 3) == 1, "active input selects the matching WGI pad, not GetAt(0)");
-  pads[2].buttons = 4;
-  check(unique_matching_pad(x, pads, 3) == -1, "identical button states are ambiguous");
-  pads[2].buttons = 0;
-  x.wButtons = 0;
-  check(unique_matching_pad(x, pads, 3) == -1, "idle controllers cannot be paired by order");
-  pads[0].buttons = 0;
-  pads[1].buttons = 0;
-  x.bLeftTrigger = 180;
-  pads[1].leftTrigger = 180.0 / 255.0;
-  check(unique_matching_pad(x, pads, 3) == 1, "distinctive analog input can pair a controller");
-  pads[0].leftTrigger = 180.0 / 255.0;
-  check(unique_matching_pad(x, pads, 3) == -1, "identical analog input is ambiguous");
-  x.bLeftTrigger = 0;
-  x.sThumbLX = 25000;
-  pads[0].leftTrigger = 0;
-  pads[1].leftTrigger = 0;
-  pads[1].leftX = normalized_axis(x.sThumbLX);
-  check(unique_matching_pad(x, pads, 3) == 1, "a distinctive stick position can pair a controller");
-  pads[1].valid = false;
-  check(unique_matching_pad(x, pads, 3) == -1, "unreadable devices cannot be paired");
-  x = XINPUT_GAMEPAD{};
-  pads[0] = PadInput{}; pads[0].valid = true;
-  check(unique_matching_pad(x, pads, 1, true) == 0, "sole controller pairs while idle");
-  check(unique_matching_pad(x, pads, 1, false) == -1, "multiple XInput pads require active input");
-  check(unique_matching_pad(x, pads, 2, true) == -1, "multiple WGI pads require active input");
-  pads[0].valid = false;
-  check(unique_matching_pad(x, pads, 1, true) == -1, "sole unreadable pad is rejected");
-  pads[0].valid = true; pads[0].buttons = 4;
-  check(unique_matching_pad(x, pads, 1, true) == -1, "sole mismatched reading is rejected");
+  pads[0].valid=true;
+  check(unique_matching_pad(x,pads,1,true)==0,"sole controller pairs while idle");
+  check(unique_matching_pad(x,pads,1,false)==-1,"uncertain XInput selection cannot pair");
+  x.wButtons=XINPUT_GAMEPAD_A; pads[0].buttons=4;
+  check(unique_matching_pad(x,pads,1,true)==0,"sole matching active controller pairs");
+  check(unique_matching_pad(x,pads,2,true)==-1,"multiple WGI controllers never pair even with distinctive input");
+  pads[0].buttons=8;
+  check(unique_matching_pad(x,pads,1,true)==-1,"mismatched readings cannot pair");
+  pads[0].buttons=4; pads[0].valid=false;
+  check(unique_matching_pad(x,pads,1,true)==-1,"unreadable sole controller rejected");
+}
+static void test_unique_xinput_selection_and_reconnection() {
+  reset_output_state();
+  for (auto& result:controllerResults) result=ERROR_DEVICE_NOT_CONNECTED;
+  refresh_controller_selection(1000,true);
+  check(g_selectedIndex==XUSER_MAX_COUNT && g_connectedCount==0,"no controller means no selection");
+  for (DWORD id=0;id<XUSER_MAX_COUNT;++id) {
+    for (auto& result:controllerResults) result=ERROR_DEVICE_NOT_CONNECTED;
+    controllerResults[id]=ERROR_SUCCESS;
+    refresh_controller_selection(2000+id*1000,true);
+    check(g_selectedIndex==id && g_connectedCount==1,"sole controller selected at any index");
+  }
+  g_bodyLeft[3]=12345;
+  controllerResults[1]=ERROR_SUCCESS; // Now 1 and 3 are connected.
+  g_hasApplied=true; set_wgi_available(true);
+  outputs.clear(); g_testApply=sink; sinkAvailable=true;
+  refresh_controller_selection(6000,true);
+  apply_vibration(6000,true);
+  check(g_selectedIndex==XUSER_MAX_COUNT && g_connectedCount==2,"multiple controllers suspend selection");
+  check(!g_wgiAvailable && g_interceptIndex==XUSER_MAX_COUNT && outputs.size()==1 && zero(outputs.back()),"ambiguity silences old custom output");
+  check(g_bodyLeft[3]==12345,"ambiguity keeps native requests isolated per connected controller");
+  controllerResults[3]=ERROR_DEVICE_NOT_CONNECTED;
+  refresh_controller_selection(7000,true);
+  check(g_selectedIndex==1,"automatic selection resumes after ambiguity resolves");
+  g_bodyLeft[1]=50000; g_runtime.shiftUntil=99999;
+  controllerResults[1]=ERROR_DEVICE_NOT_CONNECTED; controllerResults[2]=ERROR_SUCCESS;
+  refresh_controller_selection(8000,true);
+  check(g_selectedIndex==2 && g_bodyLeft[1]==0 && g_runtime.shiftUntil==0,
+        "index change clears old body request and effect history");
+  controllerResults[0]=ERROR_GEN_FAILURE;
+  refresh_controller_selection(9000,true);
+  check(g_selectedIndex==XUSER_MAX_COUNT,"unexpected API errors prevent uncertain selection");
+  for (auto& result:controllerResults) result=ERROR_DEVICE_NOT_CONNECTED;
+  controllerResults[0]=ERROR_SUCCESS;
+  reset_output_state();
+}
+static void test_routing_selected_index_one() {
+  reset_output_state();
+  for (auto& result:controllerResults) result=ERROR_DEVICE_NOT_CONNECTED;
+  controllerResults[1]=ERROR_SUCCESS;
+  refresh_controller_selection(GetTickCount64(),true);
+  g_lastPump=GetTickCount64(); set_wgi_available(true);
+  forwarded=0;
+  XINPUT_VIBRATION request{12000,24000};
+  check(XInputSetState(1,&request)==ERROR_SUCCESS && forwarded==0,"selected index 1 intercepted");
+  check(g_interceptIndex==1,"one atomic routing state identifies the paired index");
+  check(g_bodyLeft[1]==12000 && g_bodyRight[1]==24000,"body request stored for index 1");
+  for (DWORD id: {0u,2u,3u}) {
+    check(XInputSetState(id,&request)==1234 && forwardedIndex==id,"unselected request always forwarded");
+  }
+  const auto v=compose_vibration();
+  check(v.LeftMotor==12000/65535.0 && v.RightMotor==24000/65535.0,"WGI mixes native request of selected index only");
+  controllerResults[0]=ERROR_SUCCESS;
+  refresh_controller_selection(GetTickCount64(),true);
+  g_lastPump=GetTickCount64();
+  check(XInputSetState(1,&request)==1234 && forwardedIndex==1,"ambiguity preserves ordinary XInput forwarding");
+  for (auto& result:controllerResults) result=ERROR_DEVICE_NOT_CONNECTED;
+  controllerResults[0]=ERROR_SUCCESS; reset_output_state();
 }
 static void test_socket_recovery() {
   close_socket(); g_socketRetryAt = 0;
@@ -257,7 +303,7 @@ static void test_socket_recovery() {
 }
 static void test_mixer_and_diagnostic_validation() {
   reset_output_state();
-  g_bodyLeft=30000; g_bodyRight=30000; g_shiftBodyRight=20000;
+  g_bodyLeft[0]=30000; g_bodyRight[0]=30000; g_shiftBodyRight=20000;
   g_triggerRight=10000; g_directionalShiftBody=true; g_directionalShiftDirection=1;
   g_nativeGain=g_customGain=1; g_mixMode=0;
   auto v=compose_vibration();
@@ -273,7 +319,7 @@ static void test_mixer_and_diagnostic_validation() {
   g_nativeGain=.5f; g_customGain=.5f; g_mixMode=0; v=compose_vibration();
   check(std::fabs(v.LeftMotor-15000/65535.0)<1e-9 && std::fabs(v.RightTrigger-5000/65535.0)<1e-9,
         "independent gains scale native body and custom triggers");
-  g_mixMode=1; g_nativeGain=g_customGain=1; g_bodyRight=g_shiftBodyRight=50000;
+  g_mixMode=1; g_nativeGain=g_customGain=1; g_bodyRight[0]=g_shiftBodyRight=50000;
   check(compose_vibration().RightMotor==1, "addition clamps at full strength");
   sockaddr_in peer{}; peer.sin_family=AF_INET; peer.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
   check(!diagnostic_query("BCQ1 1 1 4 1 1",peer,1000), "unknown mixer mode rejected");
@@ -290,14 +336,30 @@ static void test_timing_records_slow_calls() {
   check(g_timing[0].last >= 5 && g_timing[0].peak >= g_timing[0].last &&
         g_timing[0].slow == previous + 1, "slow calls are measured and counted");
 }
-int main() {
+int main(int argc, char** argv) {
   try {
+    if (argc==2 && !strcmp(argv[1],"--probe-system")) {
+      wchar_t system[MAX_PATH]{}, path[MAX_PATH]{};
+      check(GetSystemDirectoryW(system,_countof(system))>0,"system directory");
+      _snwprintf_s(path,_countof(path),_TRUNCATE,L"%ls\\XInput1_4.dll",system);
+      const HMODULE module=LoadLibraryExW(path,nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+      check(module!=nullptr,"load system XInput");
+      g_getState=reinterpret_cast<GetStateFn>(GetProcAddress(module,"XInputGetState"));
+      check(g_getState!=nullptr,"system XInputGetState export");
+      refresh_controller_selection(GetTickCount64(),true);
+      printf("READ-ONLY system probe: connected=%u selectedIndex=%d\n",g_connectedCount,
+             g_selectedIndex<XUSER_MAX_COUNT?static_cast<int>(g_selectedIndex.load()):-1);
+      g_getState=nullptr; FreeLibrary(module); return 0;
+    }
+    g_getState=real_get; reset_output_state();
     test_routing_and_disable();
     test_idle_startup_defers_wgi();
     test_packet_state();
     test_startup_baseline_and_starter();
     test_shift_confirmation_does_not_replay();
     test_controller_pairing();
+    test_unique_xinput_selection_and_reconnection();
+    test_routing_selected_index_one();
     test_mixer_and_diagnostic_validation();
     test_timing_records_slow_calls();
     test_socket_recovery();

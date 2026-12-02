@@ -34,10 +34,14 @@ local function publish(s)
 end
 local function valid(s)
   if type(s)~='table' or type(s.version)~='string' or not s.version:match('^%d+%.%d+%.%d+%.%d+$') then return false end
-  for _,key in ipairs({'seq','vehicle','telemetry','paired','enabled','applied','backend','error','left','right','lt','rt','initMs','initPeakMs','scanMs','scanPeakMs','outputMs','outputPeakMs','uninitPeakMs','slowCalls'}) do
+  for _,key in ipairs({'seq','vehicle','telemetry','paired','enabled','applied','backend','error','index','controllerCount','wgiCount','left','right','lt','rt','initMs','initPeakMs','scanMs','scanPeakMs','outputMs','outputPeakMs','uninitPeakMs','slowCalls'}) do
     if not finite(s[key]) then return false end
   end
   if s.backend%1~=0 or s.backend<0 or s.backend>2 then return false end
+  if s.index%1~=0 or s.index < -1 or s.index > 3 then return false end
+  if s.controllerCount%1~=0 or s.controllerCount<0 or s.controllerCount>4 then return false end
+  if s.wgiCount%1~=0 or s.wgiCount<0 or s.wgiCount>16 then return false end
+  if s.index>=0 and s.controllerCount~=1 then return false end
   if s.vehicle%1~=0 or s.vehicle<0 or s.vehicle>4294967295 then return false end
   if s.seq%1~=0 or s.seq<=accepted or s.seq>sequence or s.seq<sequence-16 then return false end
   for _,key in ipairs({'left','right','lt','rt','telemetry','paired','enabled','applied'}) do

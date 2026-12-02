@@ -1,10 +1,10 @@
-# Xbox Haptic Feedback Controller - 1.0.26.0
+# Xbox Haptic Feedback Controller - 1.0.27.0
 
-The [ready-to-install release](https://github.com/deliciousTic-Tac/Beamng-Xbox-xinput-Haptic-Feedback-Controller/releases/tag/v1.0.26.0)
+The [ready-to-install release](https://github.com/deliciousTic-Tac/Beamng-Xbox-xinput-Haptic-Feedback-Controller/releases/tag/v1.0.27.0)
 contains the compiled DLL and its matching Lua mod ZIP.
 Follow the [installation instructions](../README.md#installation).
 
-## Installing this local candidate
+## Installation
 
 1. Close BeamNG before replacing its DLL.
 2. Extract the outer archive. Back up any existing `XInput1_4.dll` from the
@@ -15,7 +15,7 @@ Follow the [installation instructions](../README.md#installation).
 4. Enable the mod and **Other protocols** if necessary. Load a combustion-engine
    vehicle and press F6 to open settings. The shortcut is configurable in Controls.
 5. Test starting an engine, upshifts/downshifts, ABS, pause and changing vehicles.
-   This unsigned candidate passed automated checks; hardware testing is pending.
+   This unsigned build passed automated checks; hardware testing is pending.
 
 The user folder and game installation are separate. Use the matching DLL and
 mod ZIP from this archive. OutGauge and MotionSim are not required by BCH1.
@@ -38,13 +38,19 @@ Use the DLL and Lua mod ZIP from the same release.
 
 ## Known limitations
 
-- WGI controller selection compares the input of XInput controller 0
-  against all WGI gamepads. A unique match must be confirmed by two readings
-  at least 100 ms apart. When both APIs expose exactly one controller and its
-  readings agree, pairing also works at rest. Otherwise, without distinctive
-  input (a button, trigger or stick), or if matching is ambiguous, the DLL retains ordinary XInput vibration
-  without sending WGI effects. Real multi-controller matching still needs
-  in-game testing.
+- The proxy probes all four XInput slots every 250 ms while XInput calls
+  continue. Exactly one connected controller is selected, at any index 0-3.
+  No controller, multiple controllers or uncertain XInput errors suspend custom
+  output. A selected device disconnect requests a new probe on the next pump.
+- WGI pairing requires exactly one readable WGI gamepad whose input agrees with
+  the selected XInput controller, confirmed on two scans at least 100 ms apart.
+  Idle pairing is supported. Multiple WGI gamepads also suspend custom output.
+  Native body requests remain independent per XInput index and ordinary requests
+  are forwarded when custom output is unavailable or ambiguous.
+- Changing the selected index stops/releases the old WGI association in an active
+  apartment and clears custom-effect history before pairing again. Discovery at
+  zero output still avoids WinRT initialization. Detection intervals depend on
+  continued XInput polling; no independent watchdog was added.
 - The 250 ms telemetry watchdog depends on XInput calls. If those calls stop,
   there is no independent worker to send zero vibration. Behavior after a crash
   or forced shutdown depends on the driver and Windows; process cleanup cannot
@@ -66,6 +72,11 @@ Use the DLL and Lua mod ZIP from the same release.
   nonzero vibration request starts discovery immediately.
 
 ## Settings and diagnostics
+
+Version 1.0.27.0 selects a sole controller at any XInput index and reports that
+index in the panel. Multiple devices suspend custom effects until only one
+remains. The BCH1 telemetry format is unchanged; use the matching Lua ZIP for
+the extended BCD1 status fields. The release is installed manually using the matching DLL and mod ZIP.
 
 Version 1.0.25.0 fixes false startup effects on initial telemetry/recovery,
 replayed gear-shift pulses after delayed gear confirmation, and missing Controls
@@ -91,7 +102,8 @@ If the local application-data path is missing or too long, logging is skipped.
 UDP errors include the WinSock error code, with retries every five seconds.
 The GE extension `controllerHapticsDiagnostics` sends small `BCQ1` requests
 on the same loopback port, from an ephemeral loopback-bound UDP socket. `BCD1`
-JSON replies report DLL version, XInput-0/WGI pairing, telemetry, enabled state,
+JSON replies report DLL version, selected XInput index (-1 if none), XInput/WGI
+controller counts, pairing, telemetry, enabled state,
 last output result, backend and four last-command values. The socket is opened
 after mod mounting; all loads in modScript remain flat. Replies are validated,
 ordered by request sequence, and expire after 0.5 s of real update time. A

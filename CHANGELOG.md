@@ -1,5 +1,18 @@
 # Xbox Haptic Feedback Controller
 
+## 1.0.27.0
+
+- Select the sole connected XInput controller automatically at any index 0-3.
+- Suspend custom effects when multiple XInput or WGI controllers are detected,
+  then resume pairing automatically when the ambiguity resolves.
+- Keep native body requests separate per controller and forward ordinary XInput
+  requests while custom output is unavailable.
+- Clear old custom-effect history and release the previous WGI association on
+  index changes; never reuse another index's native motor request.
+- Report the selected index and controller counts in the in-game diagnostic.
+- Added tests for every slot, disconnect/reconnect, index changes, ambiguous and
+  failed probes, and routing native requests for a sole controller at index 1.
+
 ## 1.0.26.0
 
 - Wheel-lock warnings now use longitudinal speed and intact, loaded wheels with
@@ -29,5 +42,5 @@
 Unsigned Windows x64 prerelease. Native regression tests, Lua tests and packaging
 checks run before publication. Real controller and BeamNG compatibility still
 require in-game testing. No external bridge, worker thread or crash-independent
-watchdog was added. Output targets XInput controller 0; split-screen/multiseat
-is not supported. Use the matching DLL and inner mod ZIP from the same package.
+watchdog was added. Output targets the sole connected XInput controller in 1.0.27.0;
+split-screen/multiseat is not supported. Use the matching DLL and inner mod ZIP from the same package.

@@ -51,6 +51,7 @@ constexpr ULONGLONG GAMEPAD_RETRY_MS = 1000;
 constexpr ULONGLONG GAMEPAD_PAIR_RETRY_MS = 200;
 constexpr ULONGLONG GAMEPAD_SCAN_MS = 1000;
 constexpr ULONGLONG GAMEPAD_PAIR_CONFIRM_MS = 100;
+constexpr ULONGLONG CONTROLLER_SCAN_MS = 250;
 constexpr UINT32 MAX_WGI_GAMEPADS = 16;
 constexpr int MAX_DATAGRAMS_PER_PUMP = 16;
 
@@ -82,14 +83,28 @@ StateExFn g_stateEx = nullptr; GuideWaitFn g_guideWait = nullptr; CancelGuideFn 
 PowerOffFn g_powerOff = nullptr; BusFn g_bus = nullptr; CapsExFn g_capsEx = nullptr;
 CapsExFn g_unknown109 = nullptr;
 
-std::atomic<USHORT> g_bodyLeft{0}, g_bodyRight{0}, g_triggerLeft{0}, g_triggerRight{0};
+std::atomic<USHORT> g_bodyLeft[XUSER_MAX_COUNT]{}, g_bodyRight[XUSER_MAX_COUNT]{};
+std::atomic<USHORT> g_triggerLeft{0}, g_triggerRight{0};
 std::atomic<USHORT> g_shiftBodyLeft{0}, g_shiftBodyRight{0};
 std::atomic<bool> g_directionalShiftBody{false};
 std::atomic<INT32> g_directionalShiftDirection{1};
 std::atomic<bool> g_wgiAvailable{false};
 std::atomic<bool> g_hapticsEnabled{true};
-std::atomic<UINT32> g_nativeAppliedMotors{0};
-std::atomic<bool> g_nativeApplied{false};
+std::atomic<UINT32> g_nativeAppliedMotors[XUSER_MAX_COUNT]{};
+std::atomic<bool> g_nativeApplied[XUSER_MAX_COUNT]{};
+// XUSER_MAX_COUNT is a sentinel, never an array index.
+std::atomic<DWORD> g_selectedIndex{XUSER_MAX_COUNT};
+// One atomic routing decision prevents a caller from combining an old selected
+// index with the WGI availability of a newly paired controller.
+std::atomic<DWORD> g_interceptIndex{XUSER_MAX_COUNT};
+void set_wgi_available(bool available) {
+  g_interceptIndex.store(available ? g_selectedIndex.load() : XUSER_MAX_COUNT);
+  g_wgiAvailable.store(available);
+}
+UINT32 g_connectedCount = 0, g_wgiCount = 0;
+bool g_selectionKnown = false, g_selectionReset = false;
+ULONGLONG g_lastControllerScan = 0;
+std::atomic<bool> g_controllerScanRequested{false};
 std::atomic<ULONGLONG> g_packets{0}, g_lastPacket{0};
 // Updated continuously through the BeamNG vehicle telemetry packet.
 std::atomic<float> g_rtIntensity{1.0f}, g_absIntensity{0.50f}, g_rtStart{0.90f}, g_shiftIntensity{0.55f};
@@ -471,6 +486,46 @@ void clear_telemetry_state(RuntimeState& state) {
   state = RuntimeState{};
 }
 
+// XInput-only probe: no WinRT initialization or output while idle. Unexpected
+// API errors make selection uncertain, so custom output remains suspended.
+void refresh_controller_selection(ULONGLONG now, bool force = false) {
+  if (!force && g_selectionKnown && !g_controllerScanRequested.load() &&
+      now - g_lastControllerScan < CONTROLLER_SCAN_MS) return;
+  g_controllerScanRequested.store(false);
+  g_lastControllerScan = now; g_selectionKnown = true;
+  DWORD chosen = XUSER_MAX_COUNT;
+  UINT32 count = 0; bool certain = g_getState != nullptr;
+  for (DWORD id = 0; id < XUSER_MAX_COUNT; ++id) {
+    XINPUT_STATE state{};
+    const DWORD result = g_getState ? g_getState(id, &state) : ERROR_NO_GAMEPAD;
+    if (result == ERROR_SUCCESS) { chosen = id; ++count; }
+    else {
+      g_bodyLeft[id].store(0); g_bodyRight[id].store(0);
+      g_nativeApplied[id].store(false);
+      if (result != ERROR_DEVICE_NOT_CONNECTED) certain = false;
+    }
+  }
+  g_connectedCount = count;
+  const DWORD next = certain && count == 1 ? chosen : XUSER_MAX_COUNT;
+  const DWORD previous = g_selectedIndex.load();
+  if (previous == next) return;
+  // Disable interception before changing the index. COM references are silenced
+  // and released later in apply_vibration, inside an initialized apartment.
+  const bool hadOutput = g_hasApplied;
+  set_wgi_available(false); g_hasApplied = false;
+  g_selectionReset = g_selectionReset || g_selectedPad || g_pairCandidate || hadOutput;
+  g_selectedIndex.store(next);
+  g_lastGamepadProbe.store(0); g_wgiCount = 0;
+  clear_telemetry_state(g_runtime);
+}
+
+void observe_state_result(DWORD id, DWORD result) {
+  if (id < XUSER_MAX_COUNT && result != ERROR_SUCCESS) {
+    g_nativeApplied[id].store(false);
+    if (id == g_selectedIndex.load()) g_controllerScanRequested.store(true);
+  }
+}
+
 bool diagnostic_query(const char* text, const sockaddr_in& peer, ULONGLONG now) {
   UINT32 seq = 0, vehicle = 0, mode = 0;
   float nativeGain = 0, customGain = 0; char extra = 0;
@@ -490,11 +545,13 @@ void reply_diagnostics(ULONGLONG now) {
   g_diagnosticPending = false; g_lastDiagnosticReply = now;
   const bool fresh = g_runtime.received && now - g_runtime.received <= PACKET_TIMEOUT_MS;
   const bool wgi = g_hasApplied && g_wgiAvailable.load() && g_hapticsEnabled.load();
-  const bool native = !wgi && g_nativeApplied.load() && g_hapticsEnabled.load();
+  const DWORD index = g_selectedIndex.load();
+  const bool native = !wgi && index < XUSER_MAX_COUNT &&
+      g_nativeApplied[index].load() && g_hapticsEnabled.load();
   const bool applied = wgi || native;
   GamepadVibration v = wgi ? g_lastApplied : GamepadVibration{};
   if (native) {
-    const UINT32 packed = g_nativeAppliedMotors.load();
+    const UINT32 packed = g_nativeAppliedMotors[index].load();
     v.LeftMotor = (packed & 65535u) / 65535.0;
     v.RightMotor = (packed >> 16) / 65535.0;
   }
@@ -504,13 +561,15 @@ void reply_diagnostics(ULONGLONG now) {
   const int length = _snprintf_s(buffer, _countof(buffer), _TRUNCATE,
     "BCD1 {\"version\":\"%s\",\"seq\":%u,\"vehicle\":%u,\"telemetry\":%u,"
     "\"paired\":%u,\"enabled\":%u,\"applied\":%u,\"backend\":%u,\"error\":%ld,"
+    "\"index\":%d,\"controllerCount\":%u,\"wgiCount\":%u,"
     "\"left\":%.5f,\"right\":%.5f,\"lt\":%.5f,\"rt\":%.5f,"
     "\"initMs\":%.3f,\"initPeakMs\":%.3f,\"scanMs\":%.3f,\"scanPeakMs\":%.3f,"
     "\"outputMs\":%.3f,\"outputPeakMs\":%.3f,\"uninitPeakMs\":%.3f,\"slowCalls\":%u}",
     HAPTICS_VERSION_STRING, g_diagnosticSequence, g_runtime.last.vehicle, fresh ? 1u : 0u,
     g_selectedPad ? 1u : 0u, g_hapticsEnabled.load() ? 1u : 0u, applied ? 1u : 0u,
     wgi ? 2u : (native ? 1u : 0u),
-    static_cast<long>(g_outputError), v.LeftMotor, v.RightMotor, v.LeftTrigger, v.RightTrigger,
+    static_cast<long>(g_outputError), index < XUSER_MAX_COUNT ? static_cast<int>(index) : -1,
+    g_connectedCount, g_wgiCount, v.LeftMotor, v.RightMotor, v.LeftTrigger, v.RightTrigger,
     init.last, init.peak, scan.last, scan.peak, output.last, output.peak, uninit.peak,
     init.slow + scan.slow + output.slow + uninit.slow);
   if (length > 0) sendto(g_socket, buffer, length, 0,
@@ -580,7 +639,9 @@ double mix_body(USHORT native, USHORT custom) {
 GamepadVibration compose_vibration() {
   GamepadVibration v{};
   if (!g_hapticsEnabled.load()) return v;
-  USHORT bodyLeft = g_bodyLeft.load(), bodyRight = g_bodyRight.load();
+  const DWORD index = g_selectedIndex.load();
+  if (index >= XUSER_MAX_COUNT) return v;
+  USHORT bodyLeft = g_bodyLeft[index].load(), bodyRight = g_bodyRight[index].load();
   if (g_mixMode == 3 && g_directionalShiftBody.load()) {
     if (g_directionalShiftDirection.load() >= 0) bodyLeft = 0;
     else bodyRight = 0;
@@ -666,15 +727,8 @@ int unique_matching_pad(const XINPUT_GAMEPAD& x, const PadInput* readings, UINT3
                         bool soleXInput = false) {
   // Idle pairing is allowed only when BOTH APIs expose a single controller,
   // and their readings agree. Multiple controllers still need active input.
-  if (soleXInput && count == 1 && matching_input(x, readings[0])) return 0;
-  if (!distinctive_input(x)) return -1;
-  int unique = -1;
-  for (UINT32 i = 0; i < count; ++i) {
-    if (!matching_input(x, readings[i])) continue;
-    if (unique >= 0) return -1;
-    unique = static_cast<int>(i);
-  }
-  return unique;
+  if (!soleXInput || count != 1) return -1;
+  return matching_input(x, readings[0]) ? 0 : -1;
 }
 
 PadInput pad_input(const GamepadReading& reading) {
@@ -715,7 +769,7 @@ void drop_selected_pad(bool silence) {
   }
   release_pad(g_selectedPad);
   g_hasApplied = false;
-  g_wgiAvailable.store(false);
+  set_wgi_available(false);
 }
 
 // Called with g_outputLock held, inside an initialized apartment. The selected
@@ -724,7 +778,9 @@ bool scan_gamepads(ULONGLONG now) {
   CallTimer timer(TimedCall::Scan);
   g_lastPadScan = now;
   XINPUT_STATE state{};
-  if (!g_getState || g_getState(0, &state) != ERROR_SUCCESS) {
+  const DWORD index = g_selectedIndex.load();
+  if (index >= XUSER_MAX_COUNT || !g_getState || g_getState(index, &state) != ERROR_SUCCESS) {
+    g_controllerScanRequested.store(true);
     drop_selected_pad(true);
     release_pad(g_pairCandidate);
     return false;
@@ -742,9 +798,16 @@ bool scan_gamepads(ULONGLONG now) {
     drop_selected_pad(true);
     release_pad(g_pairCandidate);
     g_sawGamepads = false;
+    g_wgiCount = 0;
     return false;
   }
   g_sawGamepads = count != 0;
+  g_wgiCount = count;
+  if (count != 1) {
+    drop_selected_pad(true);
+    release_pad(g_pairCandidate);
+    return false;
+  }
   ComPtr<IGamepad> gamepads[MAX_WGI_GAMEPADS];
   PadInput readings[MAX_WGI_GAMEPADS]{};
   bool selectedPresent = false, selectedReadable = false, selectedMatches = false;
@@ -765,17 +828,7 @@ bool scan_gamepads(ULONGLONG now) {
   }
   if (g_selectedPad) return true;
 
-  bool soleXInput = count == 1;
-  if (soleXInput) {
-    for (DWORD id = 1; id < XUSER_MAX_COUNT; ++id) {
-      XINPUT_STATE other{};
-      if (g_getState(id, &other) != ERROR_DEVICE_NOT_CONNECTED) {
-        soleXInput = false;
-        break;
-      }
-    }
-  }
-  const int chosen = unique_matching_pad(state.Gamepad, readings, count, soleXInput);
+  const int chosen = unique_matching_pad(state.Gamepad, readings, count, g_connectedCount == 1);
   if (chosen < 0) { release_pad(g_pairCandidate); return false; }
   IGamepad* match = gamepads[chosen].Get();
   ComPtr<IAgileObject> agile;
@@ -791,7 +844,10 @@ bool scan_gamepads(ULONGLONG now) {
     if (!g_pairEverLogged || now - g_lastPairLog >= 10000) {
       g_pairEverLogged = true;
       g_lastPairLog = now;
-      logline("[INFO][WGI] XInput 0 paired with a unique matching Gamepad");
+      char message[120]{};
+      _snprintf_s(message, _countof(message), _TRUNCATE,
+          "[INFO][WGI] XInput %lu paired with the sole matching Gamepad", index);
+      logline(message);
     }
     return true;
   }
@@ -816,18 +872,26 @@ void apply_vibration(ULONGLONG now, bool force = false) {
   // block discovery when no controller is available, freezing the game during
   // startup. A non-zero body or trigger request starts discovery immediately.
   // A selected/previously-applied pad still receives zero so motors are stopped.
-  if (!g_selectedPad && !g_wgiAvailable.load() && !g_hasApplied && zero_vibration(v)) return;
+  if (!g_selectionReset && !g_selectedPad && !g_wgiAvailable.load() && !g_hasApplied && zero_vibration(v)) return;
   const bool unchanged = g_hasApplied && same_vibration(v, g_lastApplied);
   const ULONGLONG retryInterval = g_selectedPad
       ? (unchanged ? GAMEPAD_RETRY_MS : PUMP_INTERVAL_MS)
       : (g_sawGamepads ? GAMEPAD_PAIR_RETRY_MS : GAMEPAD_RETRY_MS);
-  if (!force && now - lastProbe < retryInterval) return;
+  if (!force && !g_selectionReset && now - lastProbe < retryInterval) return;
   g_lastGamepadProbe.store(now);
 
 #ifdef HAPTICS_TEST
   if (g_testApply) {
+    if (g_selectionReset) {
+      g_testApply(GamepadVibration{});
+      g_selectionReset = false;
+    }
+    if (g_selectedIndex.load() >= XUSER_MAX_COUNT) {
+      g_hasApplied = false; set_wgi_available(false);
+      return;
+    }
     g_hasApplied = g_testApply(v);
-    g_wgiAvailable.store(g_hasApplied);
+    set_wgi_available(g_hasApplied);
     if (g_hasApplied) g_lastApplied = v;
     return;
   }
@@ -839,19 +903,24 @@ void apply_vibration(ULONGLONG now, bool force = false) {
   ApartmentScope apartment;
   if (!apartment.ready()) {
     g_outputError = apartment.result();
-    g_wgiAvailable.store(false);
+    set_wgi_available(false);
     g_hasApplied = false;
     log_throttled("[ERROR][WGI] RoInitialize failed", now);
     return;
   }
-  if (!g_hapticsEnabled.load()) {
+  if (g_selectionReset) {
+    drop_selected_pad(true);
+    release_pad(g_pairCandidate);
+    g_selectionReset = false;
+  }
+  if (!g_hapticsEnabled.load() || g_selectedIndex.load() >= XUSER_MAX_COUNT) {
     drop_selected_pad(true);
     release_pad(g_pairCandidate);
     return;
   }
   if (!g_selectedPad || now - g_lastPadScan >= GAMEPAD_SCAN_MS) scan_gamepads(now);
   if (!g_selectedPad) {
-    g_wgiAvailable.store(false);
+    set_wgi_available(false);
     g_hasApplied = false;
     return;
   }
@@ -864,8 +933,8 @@ void apply_vibration(ULONGLONG now, bool force = false) {
   }
   g_hasApplied = true;
   g_lastApplied = v;
-  g_wgiAvailable.store(true);
-  g_nativeApplied.store(false);
+  set_wgi_available(true);
+  g_nativeApplied[g_selectedIndex.load()].store(false);
 }
 
 void pump_haptics() noexcept {
@@ -874,6 +943,7 @@ void pump_haptics() noexcept {
   const ULONGLONG now = GetTickCount64();
   if (now - g_lastPump.load() < PUMP_INTERVAL_MS) return;
   g_lastPump.store(now);
+  refresh_controller_selection(now);
   if (now - g_mixReceived > 1000) {
     g_mixMode = 0; g_nativeGain = g_customGain = 1.f;
   }
@@ -899,24 +969,24 @@ void pump_haptics() noexcept {
 extern "C" __declspec(dllexport) DWORD WINAPI XInputGetState(DWORD id, XINPUT_STATE* state) noexcept {
   load_real();
   const DWORD result = g_getState ? g_getState(id, state) : ERROR_NO_GAMEPAD;
-  if (id == 0 && result != ERROR_SUCCESS) g_nativeApplied.store(false);
+  observe_state_result(id, result);
   pump_haptics();
   return result;
 }
 extern "C" __declspec(dllexport) DWORD WINAPI XInputSetState(DWORD id, XINPUT_VIBRATION* v) noexcept {
   load_real();
   // Delegate invalid arguments as well: preserve the real DLL's error behavior.
-  if (id != 0 || !v) return g_setState ? g_setState(id, v) : ERROR_NO_GAMEPAD;
-  if (v && id == 0) { g_bodyLeft.store(v->wLeftMotorSpeed); g_bodyRight.store(v->wRightMotorSpeed); }
+  if (id >= XUSER_MAX_COUNT || !v) return g_setState ? g_setState(id, v) : ERROR_NO_GAMEPAD;
+  g_bodyLeft[id].store(v->wLeftMotorSpeed); g_bodyRight[id].store(v->wRightMotorSpeed);
   pump_haptics();
   // When WGI is ready it applies all four motors atomically; forwarding would clear RT/LT.
-  if (g_wgiAvailable.load()) return ERROR_SUCCESS;
+  if (id == g_interceptIndex.load()) return ERROR_SUCCESS;
   const DWORD result = g_setState ? g_setState(id,v) : ERROR_NO_GAMEPAD;
   if (result == ERROR_SUCCESS) {
-    g_nativeAppliedMotors.store(static_cast<UINT32>(v->wLeftMotorSpeed) |
+    g_nativeAppliedMotors[id].store(static_cast<UINT32>(v->wLeftMotorSpeed) |
         (static_cast<UINT32>(v->wRightMotorSpeed) << 16));
   }
-  g_nativeApplied.store(result == ERROR_SUCCESS);
+  g_nativeApplied[id].store(result == ERROR_SUCCESS);
   return result;
 }
 extern "C" __declspec(dllexport) DWORD WINAPI XInputGetCapabilities(DWORD a,DWORD b,XINPUT_CAPABILITIES* c) noexcept { load_real(); return g_getCaps ? g_getCaps(a,b,c) : ERROR_NO_GAMEPAD; }
@@ -937,7 +1007,7 @@ extern "C" __declspec(dllexport) void WINAPI XInputEnable(BOOL enabled) noexcept
 extern "C" __declspec(dllexport) DWORD WINAPI XInputGetAudioDeviceIds(DWORD a,LPWSTR b,UINT* c,LPWSTR d,UINT* e) noexcept { load_real(); return g_audio ? g_audio(a,b,c,d,e) : ERROR_NO_GAMEPAD; }
 extern "C" __declspec(dllexport) DWORD WINAPI XInputGetBatteryInformation(DWORD a,BYTE b,XINPUT_BATTERY_INFORMATION* c) noexcept { load_real(); return g_battery ? g_battery(a,b,c) : ERROR_NO_GAMEPAD; }
 extern "C" __declspec(dllexport) DWORD WINAPI XInputGetKeystroke(DWORD a,DWORD b,PXINPUT_KEYSTROKE c) noexcept { load_real(); return g_key ? g_key(a,b,c) : ERROR_NO_GAMEPAD; }
-extern "C" __declspec(dllexport) DWORD WINAPI XInputGetStateEx(DWORD a,XINPUT_STATE* b) { load_real(); if (!g_stateEx) return XInputGetState(a,b); const DWORD result = g_stateEx(a,b); pump_haptics(); return result; }
+extern "C" __declspec(dllexport) DWORD WINAPI XInputGetStateEx(DWORD a,XINPUT_STATE* b) { load_real(); if (!g_stateEx) return XInputGetState(a,b); const DWORD result = g_stateEx(a,b); observe_state_result(a,result); pump_haptics(); return result; }
 extern "C" __declspec(dllexport) DWORD WINAPI XInputWaitForGuideButton(DWORD a,DWORD b,void* c) { load_real(); return g_guideWait ? g_guideWait(a,b,c) : ERROR_CALL_NOT_IMPLEMENTED; }
 extern "C" __declspec(dllexport) DWORD WINAPI XInputCancelGuideButtonWait(DWORD a) { load_real(); return g_cancelGuide ? g_cancelGuide(a) : ERROR_CALL_NOT_IMPLEMENTED; }
 extern "C" __declspec(dllexport) DWORD WINAPI XInputPowerOffController(DWORD a) { load_real(); return g_powerOff ? g_powerOff(a) : ERROR_CALL_NOT_IMPLEMENTED; }
