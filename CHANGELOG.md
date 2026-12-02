@@ -39,7 +39,7 @@
 
 ## Validation and remaining limits
 
-Unsigned Windows x64 prerelease. Native regression tests, Lua tests and packaging
+Unsigned Windows x64 release. Native regression tests, Lua tests and packaging
 checks run before publication. Real controller and BeamNG compatibility still
 require in-game testing. No external bridge, worker thread or crash-independent
 watchdog was added. Output targets the sole connected XInput controller in 1.0.27.0;

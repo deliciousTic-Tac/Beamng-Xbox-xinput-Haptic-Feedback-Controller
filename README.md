@@ -9,11 +9,11 @@ body motors and impulse triggers through Windows.Gaming.Input.
 ## Download
 
 [Download the complete 1.0.27.0 package](https://github.com/deliciousTic-Tac/Beamng-Xbox-xinput-Haptic-Feedback-Controller/releases/download/v1.0.27.0/Xbox-Haptic-Feedback-Controller-1.0.27.0.zip)
-from the [v1.0.27.0 prerelease](https://github.com/deliciousTic-Tac/Beamng-Xbox-xinput-Haptic-Feedback-Controller/releases/tag/v1.0.27.0).
+from the [v1.0.27.0 release](https://github.com/deliciousTic-Tac/Beamng-Xbox-xinput-Haptic-Feedback-Controller/releases/tag/v1.0.27.0).
 
 The archive includes the compiled `XInput1_4.dll`, the matching Lua mod ZIP,
 installation instructions and SHA-256 checksums. This is an **unsigned
-prerelease**; compatibility must still be checked in game on your installation.
+release**; compatibility must still be checked in game on your installation.
 
 ## Requirements
 
